@@ -165,6 +165,75 @@ having a stale/mismatched mono registration from the old runner. Install your
 distro's `wine-mono` package (step 1 above), click **No** on the dialog(s),
 and run `wineboot -u` again. After that it stops appearing.
 
+## ❌ Error 4: The **launcher** opens, but pressing Play does nothing (the game never starts)
+
+**When:** the launcher works and you're logged in, you press **Play**, and…
+nothing. No game window. The game process dies instantly.
+
+**Why (the important one):** the Lutris prefix was **created by wine-ge-8**, but
+you're now running it with **system Wine 11** (from Error 3, needed for the
+Electron launcher). The launcher is **64-bit** so its DLLs got updated, but the
+**game (`Ascension.exe`) is 32-bit**, and the 32-bit DLL set (`syswow64`) is
+still the wine-ge-8 one — a broken mix. Check the log and you'll see the
+chain:
+
+```
+err:module:import_dll Library coml2.dll (needed by ole32.dll) not found
+err:module:import_dll Library ole32.dll (needed by DINPUT8.dll) not found
+err:module:import_dll Library DINPUT8.dll (needed by ...\Ascension.exe) not found
+err:module:loader_init Importing dlls for ...\Ascension.exe failed, status c0000135
+```
+
+A plain `wineboot -u` does **not** fix it: the "This application could not be
+started" popup aborts the 32-bit pass (that helper is itself 32-bit — chicken
+and egg). Compare the timestamps and you'll see `system32` (64-bit) is fresh
+but `syswow64` (32-bit) is stale:
+
+```bash
+ls -la ~/Games/ascension-wow/drive_c/windows/system32/coml2.dll   # exists, recent
+ls -la ~/Games/ascension-wow/drive_c/windows/syswow64/coml2.dll   # MISSING
+```
+
+**Fix — recreate the prefix with Wine 11, keeping the ~40 GB download** (an
+`mv` on the same disk is instant, nothing re-downloads):
+
+```bash
+export WINEPREFIX=~/Games/ascension-wow
+wineserver -k                                   # stop everything using the prefix
+
+# 1. Move the old prefix aside and build a clean one with system Wine 11
+mv ~/Games/ascension-wow ~/Games/ascension-wow.old
+WINEPREFIX=~/Games/ascension-wow wineboot -u    # wait until it fully finishes
+
+# 2. Move the launcher + the whole game download into the new prefix (instant)
+OLD=~/Games/ascension-wow.old/drive_c
+NEW=~/Games/ascension-wow/drive_c
+mv "$OLD/Program Files/Ascension Launcher" "$NEW/Program Files/"
+mkdir -p "$NEW/users/$USER/AppData/Roaming"
+mv "$OLD/users/"*/AppData/Roaming/projectascension \
+   "$NEW/users/$USER/AppData/Roaming/" 2>/dev/null   # keeps your login
+
+# 3. Re-apply the divxtac override on the fresh prefix
+WINEPREFIX=~/Games/ascension-wow \
+  wine reg add 'HKCU\Software\Wine\DllOverrides' /v divxtac /t REG_SZ /d disabled /f
+```
+
+Verify the fix landed — `coml2.dll` must now exist on the 32-bit side:
+
+```bash
+ls -la ~/Games/ascension-wow/drive_c/windows/syswow64/coml2.dll   # now present ✅
+```
+
+Launch the launcher again (Step 3 script below). It will say **"Existing
+installation detected"** and point at your `.../resources/ascension-live`
+folder — click **Continue → Relink**. It re-verifies the 40 GB (a few minutes,
+no re-download) and then **Play** actually starts the game. Once you've
+confirmed it works, delete the leftovers: `rm -rf ~/Games/ascension-wow.old`.
+
+> Root cause in one line: **one prefix, two Wine versions = broken 32-bit
+> DLLs.** Rebuilding the prefix with a single Wine (11) makes the 32-bit and
+> 64-bit sides consistent again.
+
 ## Step 3 — A launch script that always works
 
 Save this as `~/Games/ascension-wow/play-ascension.sh`:
@@ -214,6 +283,8 @@ pick the **Conquest of Azeroth** realm and let the launcher download the game
 | `The 'DXVK' runtime component is not installed` | Download runtime components → Error 2 |
 | Game exits instantly, `return code: 768`, no window | Electron vs old Wine → Error 3 (system Wine 11+) |
 | `DCompositionCreateDevice3 failed ... (0x80004001)` in logs | Same → Error 3 |
+| Launcher opens but **Play** does nothing / game never starts | 32-bit DLL mismatch → Error 4 (rebuild prefix with Wine 11) |
+| `coml2.dll ... not found` / `Ascension.exe ... status c0000135` in log | Same → Error 4 |
 | `This application could not be started.` popup | Install distro `wine-mono`, click No, `wineboot -u` |
 | dotnet48 seems frozen for 10+ min | It's not frozen. Wait. |
 

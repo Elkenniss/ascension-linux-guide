@@ -164,6 +164,75 @@ con un registro de mono viejo/desfasado del runner anterior. Instalá el
 paquete `wine-mono` de tu distro (paso 1 de arriba), clic en **No** en los
 diálogos, y corré `wineboot -u` de nuevo. Después deja de aparecer.
 
+## ❌ Error 4: El **launcher** abre, pero al presionar Jugar no pasa nada (el juego nunca arranca)
+
+**Cuándo:** el launcher funciona y estás logueado, presionás **Jugar** y…
+nada. Sin ventana del juego. El proceso del juego muere al instante.
+
+**Por qué (el importante):** el prefijo de Lutris lo **creó wine-ge-8**, pero
+ahora lo corrés con **Wine 11 del sistema** (del Error 3, necesario para el
+launcher Electron). El launcher es **64-bit** así que sus DLLs se
+actualizaron, pero el **juego (`Ascension.exe`) es 32-bit**, y el set de DLLs
+de 32-bit (`syswow64`) sigue siendo el de wine-ge-8 — una mezcla rota. Mirá el
+log y vas a ver la cadena:
+
+```
+err:module:import_dll Library coml2.dll (needed by ole32.dll) not found
+err:module:import_dll Library ole32.dll (needed by DINPUT8.dll) not found
+err:module:import_dll Library DINPUT8.dll (needed by ...\Ascension.exe) not found
+err:module:loader_init Importing dlls for ...\Ascension.exe failed, status c0000135
+```
+
+Un `wineboot -u` normal **no** lo arregla: el popup "This application could not
+be started" corta el pase de 32-bit (ese helper también es 32-bit — el huevo y
+la gallina). Compará las fechas y vas a ver que `system32` (64-bit) está fresco
+pero `syswow64` (32-bit) quedó viejo:
+
+```bash
+ls -la ~/Games/ascension-wow/drive_c/windows/system32/coml2.dll   # existe, reciente
+ls -la ~/Games/ascension-wow/drive_c/windows/syswow64/coml2.dll   # FALTA
+```
+
+**Solución — recrear el prefijo con Wine 11 conservando los ~40 GB** (un `mv`
+en el mismo disco es instantáneo, no se re-descarga nada):
+
+```bash
+export WINEPREFIX=~/Games/ascension-wow
+wineserver -k                                   # detener todo lo que use el prefijo
+
+# 1. Mover el prefijo viejo a un lado y crear uno limpio con Wine 11 del sistema
+mv ~/Games/ascension-wow ~/Games/ascension-wow.old
+WINEPREFIX=~/Games/ascension-wow wineboot -u    # esperá a que termine del todo
+
+# 2. Mover el launcher + toda la descarga del juego al prefijo nuevo (instantáneo)
+OLD=~/Games/ascension-wow.old/drive_c
+NEW=~/Games/ascension-wow/drive_c
+mv "$OLD/Program Files/Ascension Launcher" "$NEW/Program Files/"
+mkdir -p "$NEW/users/$USER/AppData/Roaming"
+mv "$OLD/users/"*/AppData/Roaming/projectascension \
+   "$NEW/users/$USER/AppData/Roaming/" 2>/dev/null   # conserva tu login
+
+# 3. Re-aplicar el override de divxtac en el prefijo nuevo
+WINEPREFIX=~/Games/ascension-wow \
+  wine reg add 'HKCU\Software\Wine\DllOverrides' /v divxtac /t REG_SZ /d disabled /f
+```
+
+Verificá que el fix quedó — `coml2.dll` ahora debe existir en el lado de 32-bit:
+
+```bash
+ls -la ~/Games/ascension-wow/drive_c/windows/syswow64/coml2.dll   # ahora presente ✅
+```
+
+Lanzá el launcher de nuevo (script del Paso 3 abajo). Va a decir **"Instalación
+existente detectada"** apuntando a tu carpeta `.../resources/ascension-live` —
+clic en **Continuar → Revincular**. Re-verifica los 40 GB (unos minutos, sin
+re-descargar) y ahí sí **Jugar** arranca el juego. Cuando confirmes que
+funciona, borrá lo que sobró: `rm -rf ~/Games/ascension-wow.old`.
+
+> Causa raíz en una línea: **un prefijo, dos versiones de Wine = DLLs de 32-bit
+> rotas.** Reconstruir el prefijo con un solo Wine (11) deja el lado de 32-bit
+> y el de 64-bit consistentes de nuevo.
+
 ## Paso 3 — Un script de lanzamiento que siempre funciona
 
 Guardá esto como `~/Games/ascension-wow/jugar-ascension.sh`:
@@ -213,6 +282,8 @@ juego (~15–20 GB). Listo — 21 clases custom en Linux. 🐧⚔️
 | `The 'DXVK' runtime component is not installed` | Descargar componentes de runtime → Error 2 |
 | El juego sale al instante, `return code: 768`, sin ventana | Electron vs Wine viejo → Error 3 (Wine 11+ del sistema) |
 | `DCompositionCreateDevice3 failed ... (0x80004001)` en los logs | Lo mismo → Error 3 |
+| El launcher abre pero **Jugar** no hace nada / el juego nunca arranca | DLLs de 32-bit incompatibles → Error 4 (recrear prefijo con Wine 11) |
+| `coml2.dll ... not found` / `Ascension.exe ... status c0000135` en el log | Lo mismo → Error 4 |
 | Popup `This application could not be started.` | Instalar `wine-mono` de la distro, clic en No, `wineboot -u` |
 | dotnet48 parece congelado 10+ min | No está congelado. Esperá. |
 
